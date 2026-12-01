@@ -2103,8 +2103,33 @@ class Handler(BaseHTTPRequestHandler):
         if not task:
             return self._send(404, {"error": "task not found"})
 
+        execute = bool(body.get("execute"))
+        addrs = task.get("addrs") or [task["addr"]]
+
+        # 可选：本次只对其中几台炉子操作（多炉任务逐台启动）
+        # 先校验地址，参数错误优先于状态错误返回
+        targets = list(addrs)
+        sel = body.get("addrs")
+        if sel:
+            try:
+                sel = [int(x) for x in sel]
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "addrs 必须是地址数组"})
+            bad = [a for a in sel if a not in addrs]
+            if bad:
+                names = "、".join(dctl.addr_to_furnace(a) for a in bad)
+                return self._send(400, {
+                    "error": f"{names} 不属于本任务（任务炉子："
+                             + "、".join(dctl.addr_to_furnace(a) for a in addrs) + "）"})
+            targets = [a for a in addrs if a in sel]
+            if not targets:
+                return self._send(400, {"error": "至少选一台炉子"})
+
         st_now = task.get("status")
-        if action == "start" and st_now not in ("uploaded", "paused"):
+        already_started = set(int(x) for x in (task.get("started_addrs") or []))
+
+        # running 也允许 start —— 多炉任务可以先把一台跑起来，稍后再启动另一台
+        if action == "start" and st_now not in ("uploaded", "paused", "running"):
             return self._send(409, {
                 "error": "请先成功下发程序（upload），再启动",
                 "status": st_now,
@@ -2115,13 +2140,22 @@ class Handler(BaseHTTPRequestHandler):
                 "status": st_now,
             })
 
-        execute = bool(body.get("execute"))
-        addrs = task.get("addrs") or [task["addr"]]
+        # 启动时跳过已经在跑的，避免重复写 Srun 导致程序重启
+        if action == "start" and already_started:
+            skipped = [a for a in targets if a in already_started]
+            targets = [a for a in targets if a not in already_started]
+            if not targets:
+                names = "、".join(dctl.addr_to_furnace(a) for a in skipped)
+                return self._send(409, {
+                    "error": f"{names} 已经在运行了",
+                    "status": st_now,
+                    "started_addrs": sorted(already_started),
+                })
 
         # 抢占检查：下发/启动会停止别人正在跑的程序
         conflicts = []
         if execute and action in ("upload", "start"):
-            conflicts = build_conflicts(addrs, exclude_id=task.get("id"))
+            conflicts = build_conflicts(targets, exclude_id=task.get("id"))
             if conflicts and not body.get("force"):
                 names = "、".join(
                     f"{c['furnace']}（{c['operator']}）" for c in conflicts)
@@ -2133,8 +2167,8 @@ class Handler(BaseHTTPRequestHandler):
 
         def run(ser):
             out = {"ok": True, "action": action, "task_id": task["id"],
-                   "execute": execute, "addrs": addrs, "results": []}
-            for a in addrs:
+                   "execute": execute, "addrs": targets, "results": []}
+            for a in targets:
                 r = {"addr": a, "ok": True}
                 if action in ("upload", "start"):
                     res = sp.upload_program(ser, a, task["segments"],
@@ -2168,10 +2202,12 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+        ok_addrs = [r["addr"] for r in (out.get("results") or []) if r.get("ok")]
+
         # 通知
         if out.get("ok") and execute and action in ("start", "stop"):
             try:
-                names = "、".join(dctl.addr_to_furnace(a) for a in addrs)
+                names = "、".join(dctl.addr_to_furnace(a) for a in targets)
                 if action == "start":
                     push_feishu(card_obj=_card(
                         "▶️ 烧结开始", "blue",
@@ -2189,30 +2225,67 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # 记录
+        # 记录：只为本次真正启动的炉子建记录
         if out.get("ok") and execute and action == "start":
             try:
-                rec_start(task, addrs)
+                rec_start(task, ok_addrs or targets)
             except Exception:
                 pass
         if execute and action == "stop":
             try:
-                rec_stop(addrs)
+                rec_stop(ok_addrs or targets)
             except Exception:
                 pass
+
+        # 同一台炉子只能有一份待启动程序：下发成功后把更早的 uploaded 任务作废
+        if out.get("ok") and execute and action == "upload":
+            try:
+                with _tasks_lock:
+                    d3 = load_tasks()
+                    changed3 = False
+                    now3 = datetime.now().isoformat(timespec="seconds")
+                    for t3 in d3.get("tasks", []):
+                        if t3.get("id") == task["id"]:
+                            continue
+                        if t3.get("status") != "uploaded":
+                            continue
+                        if set(_task_addrs(t3)) & set(targets):
+                            t3["status"] = "superseded"
+                            t3["ended_at"] = now3
+                            t3["end_reason"] = f"被任务 #{task['id']} 覆盖（同一台炉子重新下发）"
+                            changed3 = True
+                    if changed3:
+                        save_tasks(d3)
+            except Exception as e:  # noqa: BLE001
+                print(f"[任务] 作废旧下发失败: {e}")
 
         # 任务状态
         if out.get("ok") and execute:
             with _tasks_lock:
                 d2, t2 = find_task(tid)
                 if t2:
-                    t2["status"] = {"upload": "uploaded", "start": "running",
-                                    "pause": "paused", "stop": "stopped"}[action]
+                    now_iso = datetime.now().isoformat(timespec="seconds")
                     t2["executed"] = action in ("start", "pause", "stop")
-                    if action == "start":
-                        t2["started_at"] = datetime.now().isoformat(timespec="seconds")
+
+                    if action == "upload":
+                        t2["status"] = "uploaded"
+                    elif action == "start":
+                        # 记录这台任务实际启动过哪些炉子（多炉任务可以逐台启动）
+                        cur = set(int(x) for x in (t2.get("started_addrs") or []))
+                        cur |= set(ok_addrs or targets)
+                        t2["started_addrs"] = sorted(cur)
+                        t2["status"] = "running"
+                        t2["started_at"] = t2.get("started_at") or now_iso
+                    elif action == "pause":
+                        t2["status"] = "paused"
                     elif action == "stop":
-                        t2["stopped_at"] = datetime.now().isoformat(timespec="seconds")
+                        cur = set(int(x) for x in (t2.get("started_addrs") or []))
+                        cur -= set(ok_addrs or targets)
+                        t2["started_addrs"] = sorted(cur)
+                        # 还有别的炉子在跑就保持 running
+                        t2["status"] = "running" if t2["started_addrs"] else "stopped"
+                        t2["stopped_at"] = now_iso
+
                     save_tasks(d2)
 
         return self._send(200 if out.get("ok") else 500, out)
