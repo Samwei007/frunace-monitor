@@ -1,0 +1,33 @@
+# Cloudflare Tunnel —— 烧结炉监控
+#
+# 作用：让 IPv4 / IPv6 用户都能访问（本机出口是 CGNAT，没有公网 IPv4）
+# 启动：cloudflared tunnel run furnace
+
+# 移动网络对 UDP/QUIC 不友好，改用 TCP 上的 HTTP/2，更稳
+protocol: http2
+edge-ip-version: auto
+
+tunnel: 35d3993b-f0fb-482c-b1a2-553bb8f397c0
+credentials-file: C:\Users\admin\.cloudflared\35d3993b-f0fb-482c-b1a2-553bb8f397c0.json
+
+# 隧道自身的指标和日志
+metrics: 127.0.0.1:20241
+loglevel: info
+logfile: D:\hukaijia\code\furnace\data\cloudflared.log
+
+ingress:
+  # 主域名
+  - hostname: matpilot.top
+    service: http://127.0.0.1:8010
+    originRequest:
+      connectTimeout: 30s
+      # 长连接（SSE 实时曲线）不设超时
+      tcpKeepAlive: 30s
+      noTLSVerify: false
+
+  # www 子域名
+  - hostname: www.matpilot.top
+    service: http://127.0.0.1:8010
+
+  # 其它一律 404
+  - service: http_status:404

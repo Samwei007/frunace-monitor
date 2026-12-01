@@ -1,0 +1,40 @@
+# matpilot.top —— 烧结炉监控
+#
+# 两条路径：
+#   matpilot.top / www  → Cloudflare 橙云 → 隧道（IPv4/IPv6 通用，较慢，兜底）
+#                         本机 Caddy 也在 443 上服务这两个域名（IPv6 直连备用）
+#   v6.matpilot.top     → 灰云 AAAA → 工控机 IPv6:443 → 本机（快，仅 IPv6）
+#
+# 重要：不能开 encode gzip（会缓冲 SSE，导致实时曲线不刷新）
+
+(common) {
+	reverse_proxy 127.0.0.1:8010 {
+		flush_interval -1
+	}
+	log {
+		output file D:/hukaijia/code/furnace/data/caddy-access.log
+		level INFO
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+}
+
+matpilot.top, www.matpilot.top {
+	tls D:/hukaijia/code/furnace/deploy/caddy/lego-data/certificates/matpilot.top.crt D:/hukaijia/code/furnace/deploy/caddy/lego-data/certificates/matpilot.top.key
+	import common
+}
+
+v6.matpilot.top {
+	tls D:/hukaijia/code/furnace/deploy/caddy/lego-data/certificates/v6.matpilot.top.crt D:/hukaijia/code/furnace/deploy/caddy/lego-data/certificates/v6.matpilot.top.key
+	import common
+}
+
+# 车间局域网：直接用 IP 访问，不用敲 :8010
+# （上面两条域名站点占用了 80 的自动跳转，这里显式接管 IP 的 80）
+http://192.168.0.2 {
+	reverse_proxy 127.0.0.1:8010 {
+		flush_interval -1
+	}
+}

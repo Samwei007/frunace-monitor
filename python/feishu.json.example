@@ -1,0 +1,20 @@
+{
+  "app_id": "",
+  "app_secret": "",
+  "default_chat_id": "",
+  "allowed_open_ids": [],
+  "reply_prefix": "",
+  "api_base": "http://127.0.0.1:8010",
+  "api_username": "admin",
+  "api_password": "",
+  "_说明": {
+    "app_id": "飞书开放平台 → 应用凭证 App ID",
+    "app_secret": "应用凭证 App Secret",
+    "default_chat_id": "主动推送目标群（oc_ 开头），留空则只回复不推送",
+    "allowed_open_ids": "允许使用机器人的用户 open_id 白名单，留空不限制",
+    "reply_prefix": "回复前缀，可留空",
+    "api_base": "本地烧结炉系统地址；机器人跑在别的电脑上时改成 http://192.168.0.2:8010",
+    "api_username": "登录本地系统的账号",
+    "api_password": "登录本地系统的密码（必填，否则查接口会 401）"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "provider": "dnspod",
+  "interface": "WLAN",
+  "dnspod": {
+    "token": "",
+    "domain": "",
+    "sub_domain": "furnace"
+  },
+  "cloudflare": {
+    "token": "",
+    "zone": "",
+    "record": "furnace"
+  },
+  "duckdns": {
+    "domain": "",
+    "token": ""
+  },
+  "feishu": {
+    "notify_port": 8020,
+    "url_template": ""
+  },
+  "_说明": {
+    "provider": "dnspod / cloudflare / duckdns / feishu",
+    "interface": "可选，限定从哪个网卡取 IPv6；留空自动",
+    "dnspod": "腾讯云 DNSPod：token 格式为 'ID,Token'，在控制台『用户中心-密钥管理』生成；domain 是你托管在 DNSPod 的域名；sub_domain 是子域名前缀（@ 表示根域名）",
+    "cloudflare": "需要域名托管在 Cloudflare；token 需 Zone.DNS 编辑权限",
+    "duckdns": "国内登录困难，不推荐",
+    "feishu": "不买域名时用：把当前地址推到飞书群，需要 feishu_bot.py 在运行；url_template 留空则用 http://[IPv6]:8010"
+  }
+}

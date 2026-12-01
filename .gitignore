@@ -1,0 +1,65 @@
+# ============ 运行时数据（不进版本库） ============
+data/
+backup/
+
+# ============ 密钥与账号（不进版本库） ============
+python/feishu.json
+python/ddns.json
+python/auth.json
+python/auth.json.bak
+python/feishu_users.json
+deploy/caddy/lego-data/
+*.pem
+*.key
+*.crt
+
+# ============ 第三方二进制（体积大，可重新下载） ============
+deploy/caddy/*.exe
+deploy/caddy/*.zip
+deploy/cloudflared/*.exe
+deploy/cloudflared/*.zip
+deploy/**/lego.exe
+
+# ============ 构建产物与依赖 ============
+web/dist/
+web/node_modules/
+node_modules/
+__pycache__/
+*.pyc
+*.pyo
+
+# ============ 供应商原始资料（体积大，单独归档） ============
+docs/微信文件_2025项目资料/
+
+# ============ 备份与临时文件 ============
+*.bak
+*.log
+*.tmp
+*.orig
+~$*
+
+# ============ 系统与编辑器 ============
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# ============ 运行时业务数据（含操作人、飞书 open_id，不进版本库） ============
+python/sinter_tasks.json
+python/sinter_profiles.json
+python/address_map.json
+
+# 本地测试脚本（含真实密码，绝不提交）
+web/_*.mjs
+web/*.mjs.tmp
+# ============ 2026-11-12 的文件归集资料（与本项目无关，不入库） ============
+reference/
+labview/
+inventory/
+manifest.csv
+HANDOFF.md
+stop
+lan_scan.ps1
+lan_portscan.ps1
+lan_scan_*.csv
