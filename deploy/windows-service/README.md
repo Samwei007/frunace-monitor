@@ -144,3 +144,25 @@ Get-Service Furnace*
 ### ④ 服务模式下不能用 `Ctrl+C` 停止
 
 要用 `nssm stop FurnaceAPI` 或 `Stop-Service FurnaceAPI`。
+
+### ⑤ 服务之间不要加依赖
+
+装服务时我给 `FurnaceTunnel` 加过 `DependOnService FurnaceAPI`，想着"先起 API 再起隧道"更合理。
+
+**实际后果**：停 API 会连带停隧道，`nssm restart FurnaceAPI` 会被系统拦住：
+
+```
+FurnaceAPI: STOP: 停止控制被发送到其他正在运行的服务所依赖的服务
+```
+
+后端的重启就一直失败，代码更新不生效。
+
+**解除**：
+
+```powershell
+sc.exe config FurnaceTunnel depend= ""
+```
+
+注意 `depend=` 后面必须有空格，不能写成 `depend=""`。
+
+四个服务本来就该完全独立：隧道先起只是返回 502，API 好了自动恢复，不需要启动顺序。
