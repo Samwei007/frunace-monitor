@@ -1495,3 +1495,23 @@ button.danger:disabled {
     margin-left: 24px;
   }
 }
+
+/* 当前烧结工艺：状态徽标 */
+.craft-status {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+.craft-status.idle { background: #f1f5f9; color: #64748b; }
+.craft-status.ready { background: #dbeafe; color: #1d4ed8; }
+.craft-status.run { background: #dcfce7; color: #15803d; }
+.craft-status.hold { background: #fef3c7; color: #b45309; }
+.craft-status.done { background: #f1f5f9; color: #475569; }
+.craft-status.warn { background: #fee2e2; color: #b91c1c; }
+.craft-status.mute { background: #f8fafc; color: #94a3b8; }
+
+@media (max-width: 768px) {
+  .craft-status { font-size: 10px; padding: 2px 6px; }
+}

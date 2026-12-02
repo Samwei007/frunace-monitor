@@ -57,9 +57,8 @@ export default function Program() {
   const [taskAddrs, setTaskAddrs] = useState([])   // 本任务的炉子
   const [startSel, setStartSel] = useState([])     // 勾选要启动的炉子
   const [currentStarted, setCurrentStarted] = useState([])  // 本任务已启动过的炉子
-  const [pending, setPending] = useState([])   // 所有已下发未启动的炉子（跨任务）
-  const [pickSel, setPickSel] = useState([])   // 待启动面板里勾选的 key
-  const [hiddenCount, setHiddenCount] = useState(0)  // 被去重掉的历史下发
+  const [crafts, setCrafts] = useState([])     // 每台炉子当前的烧结工艺
+  const [craftSel, setCraftSel] = useState([]) // 勾选的炉子地址
   const [live, setLive] = useState(null)
   const [results, setResults] = useState([])
   const [log, setLog] = useState([])
@@ -275,7 +274,7 @@ export default function Program() {
       )
       setResults(res.results || [])
       if (res.ok) {
-        loadPending()
+        loadCrafts()
         setStatus('uploaded')
     saveCurrentTask(taskId, 'uploaded')
         say(`✓ 已下发到 ${res.results.length} 台炉子，回读校验通过`)
@@ -314,86 +313,90 @@ export default function Program() {
     }, label)
 
   // 汇总所有「已下发但还没启动」的炉子（可能来自多个任务）
-  const loadPending = async () => {
+  // 每台炉子当前的烧结工艺：取该炉最新的那条任务（不论状态）
+  const STATUS_TEXT = {
+    planned: '未下发',
+    uploaded: '已下发',
+    running: '运行中',
+    paused: '已暂停',
+    done: '已完成',
+    stopped: '已停止',
+    preempted: '被抢占',
+    superseded: '已作废',
+  }
+  const STATUS_KIND = {
+    planned: 'idle',
+    uploaded: 'ready',
+    running: 'run',
+    paused: 'hold',
+    done: 'done',
+    stopped: 'done',
+    preempted: 'warn',
+    superseded: 'mute',
+  }
+
+  const loadCrafts = async () => {
     try {
       const d = await api.tasks()
       const tasks = (d && d.tasks) || []
-      const items = []
+      const latest = new Map()
       for (const t of tasks) {
-        const st = t.status
-        if (st !== 'uploaded' && st !== 'paused') continue
-        const started = Array.isArray(t.started_addrs) ? t.started_addrs : []
         for (const a of t.addrs || (t.addr != null ? [t.addr] : [])) {
-          if (started.includes(a)) continue
-          items.push({
-            key: `${t.id}-${a}`,
-            taskId: t.id,
-            addr: a,
-            segs: (t.segments || []).length,
-            total: t.total_minutes,
-            peak: t.peak_temp,
-            operator: t.operator,
-            taskStatus: st,
-          })
+          const prev = latest.get(a)
+          if (!prev || t.id > prev.id) latest.set(a, t)
         }
       }
-      // 同一台炉子只能有一份程序：按炉子去重，保留最新的那条任务
-      const latestByAddr = new Map()
-      for (const it of items) {
-        const prev = latestByAddr.get(it.addr)
-        if (!prev || it.taskId > prev.taskId) latestByAddr.set(it.addr, it)
+      const rows = []
+      for (const a of allAddrs) {
+        const t = latest.get(a)
+        rows.push({
+          addr: a,
+          taskId: t ? t.id : null,
+          status: t ? t.status : null,
+          segs: t ? (t.segments || []).length : 0,
+          total: t ? t.total_minutes : null,
+          peak: t ? t.peak_temp : null,
+          operator: t ? t.operator : null,
+        })
       }
-      const deduped = Array.from(latestByAddr.values())
-      const hidden = items.length - deduped.length
-
-      deduped.sort((x, y) => {
-        const n = (addr) => {
-          const m = String(furnaceName(addr)).match(/(\d+)/)
-          return m ? Number(m[1]) : 999
-        }
-        return n(x.addr) - n(y.addr)
-      })
-      setPending(deduped)
-      setHiddenCount(hidden)
-      setPickSel((cur) => {
-        // 保留仍然存在的勾选，新出现的默认勾上
-        const keys = new Set(deduped.map((i) => i.key))
-        const kept = cur.filter((k) => keys.has(k))
-        const added = deduped.map((i) => i.key).filter((k) => !cur.includes(k))
-        return [...kept, ...added]
-      })
+      setCrafts(rows)
+      setCraftSel((cur) => cur.filter((a) => rows.some((r) => r.addr === a)))
     } catch {
-      /* 拿不到就保持原样 */
+      /* 拿不到保持原样 */
     }
   }
 
   useEffect(() => {
-    loadPending()
-    const t = setInterval(loadPending, 30000)
+    loadCrafts()
+    const t = setInterval(loadCrafts, 30000)
     return () => clearInterval(t)
-  }, [])
+  }, [allAddrs.length])
 
-  const startPicked = () =>
+  // 选中的炉子里，按状态分组
+  const selectedRows = crafts.filter((r) => craftSel.includes(r.addr))
+  const dispatchable = selectedRows.filter((r) => r.taskId && r.status === 'planned')
+  const startable = selectedRows.filter(
+    (r) => r.taskId && (r.status === 'uploaded' || r.status === 'paused')
+  )
+
+  // 下发选中的（只对「未下发」的任务生效）
+  const dispatchPicked = () =>
     run(async () => {
-      const chosen = pending.filter((i) => pickSel.includes(i.key))
-      if (!chosen.length) throw new Error('请先勾选要启动的炉子')
-
-      // 按任务分组：每个任务只启动它自己那几台
+      if (!dispatchable.length) throw new Error('选中的炉子里没有「未下发」的工艺')
       const byTask = new Map()
-      for (const i of chosen) {
-        const arr = byTask.get(i.taskId) || []
-        arr.push(i.addr)
-        byTask.set(i.taskId, arr)
+      for (const r of dispatchable) {
+        const arr = byTask.get(r.taskId) || []
+        arr.push(r.addr)
+        byTask.set(r.taskId, arr)
       }
-
       const done = []
       const failed = []
       for (const [tid, addrs] of byTask) {
         try {
           const call = (force) =>
-            api.taskAction(tid, 'start', { confirm: true, execute: true, force, addrs })
+            api.taskAction(tid, 'upload', { confirm: true, execute: true, force, addrs })
           const res = await withForce(call)
-          const ok = (res.results || []).filter((r) => r.ok).map((r) => r.addr)
+          const ok = (res.results || []).filter((x) => x.ok).map((x) => x.addr)
           done.push(...ok)
           if (!res.ok) failed.push(`#${tid}`)
         } catch (e) {
@@ -401,14 +404,40 @@ export default function Program() {
           failed.push(`#${tid}（${e.message}）`)
         }
       }
+      await loadCrafts()
+      if (failed.length) say(`✗ 部分下发失败：${failed.join('，')}；成功 ${done.length} 台`)
+      else say(`✓ 已下发 ${done.map((a) => furnaceName(a)).join('、')}`)
+    }, '下发选中')
 
-      setCurrentStarted((cur) => Array.from(new Set([...cur, ...done])).sort((a, b) => a - b))
-      await loadPending()
-      if (failed.length) {
-        say(`✗ 部分失败：${failed.join('，')}；成功 ${done.length} 台`)
-      } else {
-        say(`✓ 已启动 ${done.map((a) => furnaceName(a)).join('、')}`)
+  // 启动选中的（只对「已下发 / 已暂停」的任务生效）
+  const startPicked = () =>
+    run(async () => {
+      if (!startable.length) throw new Error('选中的炉子里没有「已下发」的工艺')
+      const byTask = new Map()
+      for (const r of startable) {
+        const arr = byTask.get(r.taskId) || []
+        arr.push(r.addr)
+        byTask.set(r.taskId, arr)
       }
+      const done = []
+      const failed = []
+      for (const [tid, addrs] of byTask) {
+        try {
+          const call = (force) =>
+            api.taskAction(tid, 'start', { confirm: true, execute: true, force, addrs })
+          const res = await withForce(call)
+          const ok = (res.results || []).filter((x) => x.ok).map((x) => x.addr)
+          done.push(...ok)
+          if (!res.ok) failed.push(`#${tid}`)
+        } catch (e) {
+          if (e.message === '已取消') throw e
+          failed.push(`#${tid}（${e.message}）`)
+        }
+      }
+      setCurrentStarted((cur) => Array.from(new Set([...cur, ...done])).sort((a, b) => a - b))
+      await loadCrafts()
+      if (failed.length) say(`✗ 部分失败：${failed.join('，')}；成功 ${done.length} 台`)
+      else say(`✓ 已启动 ${done.map((a) => furnaceName(a)).join('、')}`)
     }, '启动选中')
 
   const refresh = () =>
@@ -681,60 +710,80 @@ export default function Program() {
         )}
       </section>
 
-      {pending.length > 0 && (
-        <section className="panel">
-          <div className="panel-head">
-            <h2>已下发 · 待启动</h2>
-            <span className="hint">
-              汇总所有已下发的炉子（可以来自不同任务），勾选后一起启动
-              {hiddenCount > 0 && ` · 已隐藏 ${hiddenCount} 条更早的下发记录`}
-            </span>
-            <span className="start-pick-actions">
-              <button type="button" onClick={() => setPickSel(pending.map((i) => i.key))}>
-                全选
-              </button>
-              <button type="button" onClick={() => setPickSel([])}>
-                清空
-              </button>
-              <button type="button" onClick={loadPending}>刷新</button>
-            </span>
-          </div>
+      <section className="panel">
+        <div className="panel-head">
+          <h2>当前烧结工艺</h2>
+          <span className="hint">
+            每台炉子当前挂着的那份工艺，勾选后可以统一下发或启动
+          </span>
+          <span className="start-pick-actions">
+            <button type="button" onClick={() => setCraftSel(crafts.map((r) => r.addr))}>
+              全选
+            </button>
+            <button type="button" onClick={() => setCraftSel([])}>
+              清空
+            </button>
+            <button type="button" onClick={loadCrafts}>刷新</button>
+          </span>
+        </div>
 
-          <div className="pending-list">
-            {pending.map((i) => (
-              <label
-                key={i.key}
-                className={`pending-item ${pickSel.includes(i.key) ? 'on' : ''}`}
-              >
+        <div className="pending-list">
+          {[...crafts]
+            .sort((x, y) => {
+              const num = (addr) => {
+                const m = String(furnaceName(addr)).match(/(\d+)/)
+                return m ? Number(m[1]) : 999
+              }
+              return num(x.addr) - num(y.addr)
+            })
+            .map((r) => {
+            const on = craftSel.includes(r.addr)
+            const kind = r.status ? STATUS_KIND[r.status] || 'mute' : 'mute'
+            return (
+              <label key={r.addr} className={`pending-item ${on ? 'on' : ''}`}>
                 <input
                   type="checkbox"
-                  checked={pickSel.includes(i.key)}
+                  checked={on}
                   onChange={() =>
-                    setPickSel((cur) =>
-                      cur.includes(i.key) ? cur.filter((k) => k !== i.key) : [...cur, i.key]
+                    setCraftSel((cur) =>
+                      cur.includes(r.addr) ? cur.filter((a) => a !== r.addr) : [...cur, r.addr]
                     )
                   }
                 />
-                <span className="pending-furnace">{furnaceName(i.addr)}</span>
-                <span className="pending-meta">
-                  任务 #{i.taskId} · {i.segs} 段 · {i.total ?? '?'} 分钟 · 峰值 {i.peak ?? '?'}℃
+                <span className="pending-furnace">{furnaceName(r.addr)}</span>
+                {r.taskId ? (
+                  <span className="pending-meta">
+                    任务 #{r.taskId} · {r.segs} 段 · {r.total ?? '?'} 分钟 · 峰值{' '}
+                    {r.peak ?? '?'}℃
+                  </span>
+                ) : (
+                  <span className="pending-meta">还没有创建工艺</span>
+                )}
+                <span className={`craft-status ${kind}`}>
+                  {r.status ? STATUS_TEXT[r.status] || r.status : '无'}
                 </span>
-                {i.operator && <span className="pending-op">{i.operator}</span>}
+                {r.operator && <span className="pending-op">{r.operator}</span>}
               </label>
-            ))}
-          </div>
+            )
+          })}
+        </div>
 
-          <div className="filters" style={{ marginTop: 12 }}>
-            <button
-              className="primary"
-              onClick={startPicked}
-              disabled={busy || pickSel.length === 0}
-            >
-              启动选中的 {pickSel.length} 台
-            </button>
-          </div>
-        </section>
-      )}
+        <div className="filters" style={{ marginTop: 12 }}>
+          <button
+            className="primary"
+            onClick={dispatchPicked}
+            disabled={busy || dispatchable.length === 0}
+          >
+            下发选中的 {dispatchable.length} 台
+          </button>
+          <button onClick={startPicked} disabled={busy || startable.length === 0}>
+            启动选中的 {startable.length} 台
+          </button>
+          <span className="hint">
+            下发只对「未下发」生效，启动只对「已下发 / 已暂停」生效
+          </span>
+        </div>
+      </section>
 
       <section className="panel">
         <div className="panel-head"><h2>操作日志</h2></div>
