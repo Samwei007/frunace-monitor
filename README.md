@@ -49,7 +49,6 @@ deploy/     部署资源（Caddy / 隧道 / Windows 服务脚本）
 | [飞书接入](docs/飞书接入.md) | 登录与通知配置 |
 | [外网访问](docs/外网访问-Cloudflare.md) | 隧道与 IPv6 双路径 |
 | [服务部署](deploy/windows-service/README.md) | NSSM 服务化 |
-| [分享与部署](docs/分享与部署.md) | 把项目给别人、对方怎么跑起来 |
 
 ## 版本管理
 
