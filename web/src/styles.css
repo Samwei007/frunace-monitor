@@ -1515,3 +1515,50 @@ button.danger:disabled {
 @media (max-width: 768px) {
   .craft-status { font-size: 10px; padding: 2px 6px; }
 }
+
+/* 当前烧结工艺：每行的工艺明细 */
+.pending-item {
+  flex-wrap: wrap;
+}
+
+.craft-segs {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-left: 24px;
+  margin-top: 2px;
+}
+
+.craft-seg {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.craft-seg b {
+  font-weight: 600;
+  color: #1e293b;
+}
+
+.craft-seg i {
+  font-style: normal;
+  color: #64748b;
+  font-size: 11px;
+}
+
+@media (max-width: 768px) {
+  .craft-segs {
+    padding-left: 0;
+    gap: 5px;
+  }
+  .craft-seg {
+    font-size: 11px;
+    padding: 3px 7px;
+  }
+}

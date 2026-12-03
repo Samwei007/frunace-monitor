@@ -357,6 +357,8 @@ export default function Program() {
           total: t ? t.total_minutes : null,
           peak: t ? t.peak_temp : null,
           operator: t ? t.operator : null,
+          profile: (t && t.profile) || null,
+          segments: (t && t.segments) || null,
         })
       }
       setCrafts(rows)
@@ -371,6 +373,35 @@ export default function Program() {
     const t = setInterval(loadCrafts, 30000)
     return () => clearInterval(t)
   }, [allAddrs.length])
+
+  // 把工艺描述成「起始→目标 速率 保温」的列表
+  const segLines = (r) => {
+    const p = r.profile
+    if (Array.isArray(p) && p.length) {
+      return p.map((s, i) => ({
+        key: i,
+        text: `${s.start}→${s.target}℃`,
+        sub: `${s.rate}℃/min${Number(s.hold) > 0 ? ` · 保${s.hold}min` : ''}`,
+      }))
+    }
+    // 老任务没存 profile：从设备段反推
+    const segs = (r.segments || []).filter((x) => x && x.minutes > 0)
+    const out = []
+    for (let i = 0; i < segs.length; i++) {
+      const a = segs[i]
+      const b = segs[i + 1]
+      if (b && Math.abs(b.temp - a.temp) > 0.1) {
+        out.push({
+          key: i,
+          text: `${a.temp}→${b.temp}℃`,
+          sub: `${(Math.abs(b.temp - a.temp) / a.minutes).toFixed(1)}℃/min`,
+        })
+      } else if (b && Math.abs(b.temp - a.temp) <= 0.1) {
+        out.push({ key: i, text: `${a.temp}℃`, sub: `保${a.minutes}min` })
+      }
+    }
+    return out
+  }
 
   // 选中的炉子里，按状态分组
   const selectedRows = crafts.filter((r) => craftSel.includes(r.addr))
@@ -763,6 +794,17 @@ export default function Program() {
                   {r.status ? STATUS_TEXT[r.status] || r.status : '无'}
                 </span>
                 {r.operator && <span className="pending-op">{r.operator}</span>}
+
+                {r.taskId && (
+                  <span className="craft-segs">
+                    {segLines(r).map((x) => (
+                      <span key={x.key} className="craft-seg">
+                        <b>{x.text}</b>
+                        <i>{x.sub}</i>
+                      </span>
+                    ))}
+                  </span>
+                )}
               </label>
             )
           })}
