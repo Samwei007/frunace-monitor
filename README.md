@@ -49,6 +49,7 @@ deploy/     部署资源（Caddy / 隧道 / Windows 服务脚本）
 | [飞书接入](docs/飞书接入.md) | 登录与通知配置 |
 | [外网访问](docs/外网访问-Cloudflare.md) | 隧道与 IPv6 双路径 |
 | [服务部署](deploy/windows-service/README.md) | NSSM 服务化 |
+| [材料数据库方案](docs/材料数据库方案.md) | 配方 / 工艺 / 性能双向追溯 |
 
 ## 版本管理
 
