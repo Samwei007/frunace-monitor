@@ -50,6 +50,7 @@ deploy/     部署资源（Caddy / 隧道 / Windows 服务脚本）
 | [外网访问](docs/外网访问-Cloudflare.md) | 隧道与 IPv6 双路径 |
 | [服务部署](deploy/windows-service/README.md) | NSSM 服务化 |
 | [材料数据库方案](docs/材料数据库方案.md) | 配方 / 工艺 / 性能双向追溯 |
+| [实验数据文件系统方案](docs/实验数据文件系统方案.md) | 局域网文件归档、SMB/Web、备份 |
 
 ## 版本管理
 
