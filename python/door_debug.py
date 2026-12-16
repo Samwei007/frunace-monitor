@@ -42,7 +42,7 @@ DOOR_REG_TOGGLE = 0x041E    # 1054：对应位写 1 → 继电器取反
 DOOR_MASK_OPEN = 0x0003     # 继电器 1、2
 DOOR_MASK_CLOSE = 0x000C    # 继电器 3、4
 
-SAFE_TEMP = 100.0            # ℃：温控表 PV 超过此值拒绝开门
+SAFE_TEMP = 150.0            # ℃：温控表 PV 超过此值拒绝开门
 DEFAULT_AIBUS_ADDRS = list(range(1, 9))
 
 PARAM_PV_SV = 0x00

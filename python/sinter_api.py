@@ -632,6 +632,32 @@ def door_snapshot():
     }
 
 
+def _plan_all_open(snap):
+    """「全部炉门打开」的逐台计划：返回 (opened, skipped)
+
+    温度 ≥ SAFE_TEMP（150℃）或温度未知的跳过，其余打开。
+    不能用 254 总控板：总控是一起通电，没法只开一部分。
+    """
+    temps = {t["addr"]: t.get("pv") for t in snap.get("temps", []) if t.get("addr") is not None}
+    offline = {d["addr"] for d in (snap.get("doors") or []) if not d.get("online")}
+    opened, skipped = [], []
+    for addr in furnace_order():
+        name = dctl.addr_to_furnace(addr)
+        pv = temps.get(addr)
+        if addr in offline:
+            skipped.append({"addr": addr, "furnace": name, "pv": pv, "reason": "门控离线"})
+            continue
+        if pv is None:
+            skipped.append({"addr": addr, "furnace": name, "pv": None, "reason": "温度未知"})
+            continue
+        if float(pv) >= dctl.SAFE_TEMP:
+            skipped.append({"addr": addr, "furnace": name, "pv": pv,
+                            "reason": f"≥{dctl.SAFE_TEMP:g}℃"})
+            continue
+        opened.append({"addr": addr, "furnace": name, "pv": pv})
+    return opened, skipped
+
+
 def _hot_addrs(snap, ignore=()):
     return [t for t in snap.get("temps", [])
             if t["pv"] is not None and t["pv"] >= dctl.SAFE_TEMP and t["addr"] not in ignore]
@@ -2612,12 +2638,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(409, {
                         "error": f"有 {len(_door_ops)} 个门正在单独动作（剩余约 {left}s），请等待或先停止"})
 
-            if action == "open" and not body.get("force"):
-                ignore = set(int(x) for x in (body.get("ignore_hot") or []) if str(x).strip())
-                hot = _hot_addrs(snap, ignore)
-                if hot:
-                    return self._send(409, {"error": "有炉子温度过高，全开会把它们一起打开", "hot": hot})
+            if action == "open":
+                # 全部打开：逐台检查温度，≥ SAFE_TEMP 的跳过，其余逐门打开。
+                # 不能用 254 总控板——总控是一起通电，没法只开一部分。
+                opened, skipped = _plan_all_open(snap)
+                with _door_lock:
+                    for o in opened:
+                        _door_ops[o["addr"]] = {"action": "open",
+                                                "started_at": time.time(), "hold": hold}
+                if not opened:
+                    return self._send(409, {
+                        "error": f"所有炉子温度都 ≥ {dctl.SAFE_TEMP:g}℃ 或温度未知，没有可打开的门",
+                        "skipped": skipped})
+                for o in opened:
+                    threading.Thread(target=_door_worker_one,
+                                     args=(o["addr"], "open", hold, f"{o['furnace']} 号炉"),
+                                     daemon=True).start()
+                return self._send(202, {"ok": True, "scope": "all", "action": "open",
+                                        "hold": hold, "opened": opened, "skipped": skipped})
 
+            # 关门：全部一起关，仍用总控板
             with _door_lock:
                 _gang_op.update(active=True, action=action, started_at=time.time(),
                                 hold=hold, error=None)

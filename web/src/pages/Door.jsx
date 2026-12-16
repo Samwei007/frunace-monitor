@@ -29,7 +29,7 @@ export default function Door() {
     return m ? Number(m[1]) : 999
   }
   const doors = [...(snap?.doors || [])].sort((a, b) => numOf(a) - numOf(b))
-  const safeTemp = snap?.safe_temp ?? 100
+  const safeTemp = snap?.safe_temp ?? 150
   const gangMoving = Boolean(snap?.gang?.moving)
   const runningCount = snap?.running_count || 0
   const gang = snap?.gang
@@ -43,7 +43,17 @@ export default function Door() {
     setBusy(true)
     try {
       const r = await api.post(`/door/${path}`, { confirm: true, ...body })
-      say(`→ ${label} 已下发，保持 ${r.hold} 秒`)
+      if (r && Array.isArray(r.opened)) {
+        const sk = r.skipped || []
+        say(
+          `✓ ${label}：打开 ${r.opened.length} 台（${r.opened.map((o) => o.furnace).join('、')}）` +
+            (sk.length
+              ? `；跳过 ${sk.length} 台（${sk.map((o) => `${o.furnace}${o.pv != null ? `=${o.pv}℃` : ' 温度未知'}`).join('、')}）`
+              : '')
+        )
+      } else {
+        say(`→ ${label} 已下发，保持 ${r.hold} 秒`)
+      }
       setTimeout(load, 600)
     } catch (e) {
       const p = e.payload
@@ -57,16 +67,27 @@ export default function Door() {
     }
   }
 
-  const hotFurnaces = (snap?.doors || []).filter((d) => d.pv != null && d.pv >= safeTemp)
-
   const actAllOpen = () => {
-    if (hotFurnaces.length > 0) {
-      const list = hotFurnaces.map((d) => `${d.furnace}=${d.pv}℃`).join('，')
-      if (!window.confirm(`${hotFurnaces.length} 台炉子温度 ≥ ${safeTemp}℃：\n${list}\n\n全部开门会把它们的门也一起打开，确认继续？`)) {
+    // 温度锁：≥ safeTemp（150℃）或温度未知的炉子不打开，其余全部打开
+    const locked = doors.filter((d) => d.pv == null || d.pv >= safeTemp)
+    const ok = doors.filter((d) => d.pv != null && d.pv < safeTemp)
+    if (!ok.length) {
+      say(`✗ 没有可打开的门：全部炉子 ≥ ${safeTemp}℃ 或温度未知`)
+      return
+    }
+    if (locked.length > 0) {
+      const list = locked
+        .map((d) => `${d.furnace}${d.pv == null ? '（温度未知）' : `=${d.pv}℃`}`)
+        .join('，')
+      if (
+        !window.confirm(
+          `以下炉门不会打开（温度 ≥ ${safeTemp}℃ 或温度未知）：\n${list}\n\n其余 ${ok.length} 台：${ok.map((d) => d.furnace).join('、')} 会打开，确认继续？`
+        )
+      ) {
         return
       }
     }
-    act('all', { action: 'open', force: hotFurnaces.length > 0 }, '全部开门')
+    act('all', { action: 'open' }, '全部开门')
   }
 
   return (
@@ -148,7 +169,9 @@ export default function Door() {
       <section className="panel">
         <div className="panel-head">
           <h2>总控（254 板）</h2>
-          <span className="hint">对全部 8 个门同时动作，会覆盖单炉状态</span>
+          <span className="hint">
+            温度 ≥ {safeTemp}℃ 的炉子自动跳过，其余全部打开
+          </span>
         </div>
 
         <div className="filters">

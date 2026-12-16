@@ -27,7 +27,7 @@ import serial
 
 # ---------------------------------------------------------------- 常量
 
-SAFE_TEMP = 100.0
+SAFE_TEMP = 150.0
 AIBUS_ADDRS = list(range(1, 9))
 
 REG_OPEN = 0x041A      # 1050：位写 1 → 继电器吸合

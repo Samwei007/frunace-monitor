@@ -38,7 +38,7 @@ import serial
 
 DEFAULT_SLAVE = 254
 DEFAULT_PORT = "COM3"
-SAFE_TEMP = 100.0
+SAFE_TEMP = 150.0
 AIBUS_ADDRS = list(range(1, 9))
 
 MASK_OPEN = 0x03   # 继电器 1 + 2
