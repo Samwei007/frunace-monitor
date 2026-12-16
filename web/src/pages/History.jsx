@@ -21,6 +21,13 @@ export default function History() {
   const [loading, setLoading] = useState(false)
   const [records, setRecords] = useState([])
   const autoPicked = useRef(false)
+  // 「查询历史记录」的条件与结果（null = 还没查过）
+  const [hAddr, setHAddr] = useState('')
+  const [hFrom, setHFrom] = useState('')
+  const [hTo, setHTo] = useState('')
+  const [hQ, setHQ] = useState('')
+  const [hResults, setHResults] = useState(null)
+  const [hLoading, setHLoading] = useState(false)
 
   const load = async (override) => {
     const q = {
@@ -55,6 +62,78 @@ export default function History() {
       })
       .catch(() => setRecords([]))
   }, [])
+
+  // 每台炉的最新一条记录
+  const latestRows = useMemo(() => {
+    const byAddr = {}
+    for (const r of records) {
+      if (r.started_at == null) continue
+      const cur = byAddr[r.addr]
+      if (!cur || r.started_at > cur.started_at) byAddr[r.addr] = r
+    }
+    const fallback = [7, 8, 5, 6, 4, 1, 3, 2].map((a) => ({ addr: a, furnace: `地址 ${a}` }))
+    const devs = devices.length ? devices : fallback
+    return devs
+      .map((d) => ({
+        addr: d.addr,
+        furnace: d.furnace || d.name || `地址 ${d.addr}`,
+        rec: byAddr[d.addr] || null,
+      }))
+      .sort((a, b) => {
+        const na = parseInt(String(a.furnace).replace(/\D/g, ''), 10) || 0
+        const nb = parseInt(String(b.furnace).replace(/\D/g, ''), 10) || 0
+        return na - nb
+      })
+  }, [records, devices])
+
+  const queryHistory = async () => {
+    setHLoading(true)
+    try {
+      const d = await api.records()
+      const list = d.records || []
+      setRecords(list)
+      const f0 = hFrom ? new Date(`${hFrom}T00:00:00`).getTime() : null
+      const f1 = hTo ? new Date(`${hTo}T23:59:59`).getTime() : null
+      const kw = hQ.trim().toLowerCase()
+      const out = list.filter((r) => {
+        if (hAddr && String(r.addr) !== String(hAddr)) return false
+        if (f0 != null && r.started_at != null && r.started_at < f0) return false
+        if (f1 != null && r.started_at != null && r.started_at > f1) return false
+        if (kw) {
+          const hay = `${r.file} ${r.task_id || ''} ${r.furnace || ''}`.toLowerCase()
+          if (!hay.includes(kw)) return false
+        }
+        return true
+      })
+      setHResults(out)
+    } catch (e) {
+      setError(`查询失败：${e.message}`)
+    } finally {
+      setHLoading(false)
+    }
+  }
+
+  const recTable = (list) => (
+    <table className="tbl">
+      <thead>
+        <tr>
+          <th>炉号</th><th>开始时间</th><th>时长</th><th>采样点</th><th>状态</th><th className="hide-sm">文件</th>
+        </tr>
+      </thead>
+      <tbody>
+        {list.map((r) => (
+          <tr key={r.file} className="rec-row" onClick={() => openRecord(r)}>
+            <td>{r.furnace}</td>
+            <td>{r.started_at ? new Date(r.started_at).toLocaleString() : '--'}</td>
+            <td>{r.recording ? '进行中' : `${r.duration_min} 分钟`}</td>
+            <td>{r.samples}</td>
+            <td className={r.recording ? 'ok-cell' : ''}>{r.recording ? '记录中' : '已结束'}</td>
+            <td className="hint hide-sm">{r.file}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
 
   const openRecord = (r) => {
     if (!r.started_at) return
@@ -125,7 +204,7 @@ export default function History() {
         <div className="panel-head">
           <h2>烧结记录</h2>
           <span className="hint">
-            共 {records.length} 条 · 点一行即可查看该次运行的曲线
+            每台炉显示最新一条 · 历史记录共 {records.length} 条
           </span>
         </div>
         {records.length === 0 ? (
@@ -138,18 +217,77 @@ export default function History() {
               </tr>
             </thead>
             <tbody>
-              {records.slice(0, 50).map((r) => (
-                <tr key={r.file} className="rec-row" onClick={() => openRecord(r)}>
-                  <td>{r.furnace}</td>
-                  <td>{r.started_at ? new Date(r.started_at).toLocaleString() : '--'}</td>
-                  <td>{r.duration_min} 分钟</td>
-                  <td>{r.samples}</td>
-                  <td className={r.recording ? 'ok-cell' : ''}>{r.recording ? '记录中' : '已结束'}</td>
-                  <td className="hint hide-sm">{r.file}</td>
-                </tr>
-              ))}
+              {latestRows.map(({ addr: a, furnace, rec }) =>
+                rec ? (
+                  <tr key={a} className="rec-row" onClick={() => openRecord(rec)}>
+                    <td>{furnace}</td>
+                    <td>{rec.started_at ? new Date(rec.started_at).toLocaleString() : '--'}</td>
+                    <td>{rec.recording ? '进行中' : `${rec.duration_min} 分钟`}</td>
+                    <td>{rec.samples}</td>
+                    <td className={rec.recording ? 'ok-cell' : ''}>{rec.recording ? '记录中' : '已结束'}</td>
+                    <td className="hint hide-sm">{rec.file}</td>
+                  </tr>
+                ) : (
+                  <tr key={a}>
+                    <td>{furnace}</td>
+                    <td className="hint" colSpan={5}>暂无记录</td>
+                  </tr>
+                )
+              )}
             </tbody>
           </table>
+        )}
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>查询历史记录</h2>
+          <span className="hint">其他更早的记录在这里按条件查</span>
+        </div>
+        <div className="filters">
+          <label>
+            炉号
+            <select value={hAddr} onChange={(e) => setHAddr(e.target.value)}>
+              <option value="">全部</option>
+              {(devices.length ? devices : [7, 8, 5, 6, 4, 1, 3, 2].map((a) => ({ addr: a }))).map((d) => (
+                <option key={d.addr} value={d.addr}>
+                  {d.furnace || d.name || `地址 ${d.addr}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            从
+            <input type="date" value={hFrom} onChange={(e) => setHFrom(e.target.value)} />
+          </label>
+          <label>
+            到
+            <input type="date" value={hTo} onChange={(e) => setHTo(e.target.value)} />
+          </label>
+          <label>
+            关键词
+            <input
+              type="text"
+              placeholder="任务号 / 文件名"
+              value={hQ}
+              onChange={(e) => setHQ(e.target.value)}
+            />
+          </label>
+          <button onClick={queryHistory} disabled={hLoading}>
+            {hLoading ? '查询中…' : '查询'}
+          </button>
+        </div>
+        {hResults === null ? (
+          <p className="hint">输入条件后点「查询」；条件全空则列出全部历史记录。</p>
+        ) : hResults.length === 0 ? (
+          <p className="hint">没有符合条件的记录。</p>
+        ) : (
+          <>
+            <p className="hint">
+              找到 {hResults.length} 条{hResults.length > 100 ? '（显示前 100 条）' : ''}
+            </p>
+            {recTable(hResults.slice(0, 100))}
+          </>
         )}
       </section>
 
