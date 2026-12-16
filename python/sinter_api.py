@@ -706,6 +706,29 @@ def _rec_new_session(task, addr, action):
     return sess
 
 
+def _finish_task_from_record(sess, reason="程序结束（温控表停止）"):
+    """记录线程看到程序结束（run=1 连续 3 次）时，把任务标成 done
+
+    之前只关了记录，任务状态一直挂着 running，
+    导致面板重新启动后看板仍然显示这个旧任务（操作人/峰值都不对）。
+    """
+    tid = sess.get("task_id")
+    if not tid:
+        return
+    now = datetime.now().isoformat(timespec="seconds")
+    with _tasks_lock:
+        d, t = find_task(tid)
+        if not t:
+            return
+        if t.get("status") not in ACTIVE_STATUS:
+            return
+        t["status"] = "done"
+        t["ended_at"] = now
+        t["end_reason"] = reason
+        save_tasks(d)
+    print(f"[任务] #{tid} 程序结束 → done")
+
+
 def _rec_close(sess, reason=""):
     if not sess or sess["ended_at"]:
         return
@@ -853,6 +876,15 @@ def _recorder():
                             if s["idle"] >= 3:
                                 _rec_close(s, "程序结束")
                                 _rec_active.pop(s["addr"], None)
+                                # 同一任务的其他炉子如果也都停了，就把任务标成 done
+                                still = [x for x in _rec_active.values()
+                                         if x.get("task_id") == s.get("task_id")
+                                         and not x.get("ended_at")]
+                                if not still:
+                                    try:
+                                        _finish_task_from_record(s)
+                                    except Exception as e:  # noqa: BLE001
+                                        print(f"[任务] 标 done 失败: {e}")
                         else:
                             s["idle"] = 0
         except Exception:
@@ -1484,13 +1516,31 @@ def _task_addrs(t):
 
 
 def _task_occupies(t, pv, run):
-    """该任务是否仍占着这台炉子（以温控表实际状态为准）"""
+    """该任务是否仍占着这台炉子（以温控表实际状态为准）
+
+    状态决定归属，温控表状态决定阶段：
+      running/paused  表在跑 → 占用；表停了但炉温 >100℃ → 降温中（占用）
+      done/stopped    只占"降温"：表停了且还热 → 占用
+                      表又跑起来了 → 说明有人面板重新启动，不算这个任务
+      superseded/preempted/uploaded/planned  → 不占用
+    """
     if t.get("occupancy_released_at"):
         return False
-    if not t.get("started_at") and t.get("status") not in ACTIVE_STATUS:
+
+    st = t.get("status")
+    if st in ("superseded", "preempted", "planned", "uploaded"):
         return False
+    if st not in ACTIVE_STATUS and st not in FINISHED_STATUS:
+        return False
+
+    if st in ACTIVE_STATUS:
+        if run in (0, 2):
+            return True
+        return pv is not None and float(pv) > RELEASE_TEMP
+
+    # 已结束的任务：只在降温阶段占着
     if run in (0, 2):
-        return True
+        return False
     return pv is not None and float(pv) > RELEASE_TEMP
 
 
@@ -1523,9 +1573,11 @@ def build_occupancy():
         for t in tasks:
             if addr not in _task_addrs(t):
                 continue
-            if _task_occupies(t, pv, run):
+            if not _task_occupies(t, pv, run):
+                continue
+            # 同一台炉子理论上只有一个占用者；有多个时取最新的任务
+            if holder is None or (t.get("id") or 0) > (holder.get("id") or 0):
                 holder = t
-                break
 
         phase = _occ_phase(holder, pv, run) if holder else None
         if not holder and run in (0, 2):
