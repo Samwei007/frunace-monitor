@@ -1147,6 +1147,20 @@ def _salute(name):
     return f"{name}同学" if name and name not in ("未登记", "未登记（面板启动）") else ""
 
 
+def push_feishu_async(**kw):
+    """后台线程推送，不阻塞接口响应
+
+    飞书接口一次要 0.4 秒以上（网络差时几秒），
+    放在「启动/停止」的请求路径里会让按钮转圈很久。
+    """
+    def work():
+        try:
+            push_feishu(**kw)
+        except Exception as e:  # noqa: BLE001
+            print(f"[飞书] 异步推送失败: {e}")
+    threading.Thread(target=work, daemon=True).start()
+
+
 def push_feishu(text=None, card_obj=None, open_id=None, chat_id=None):
     """统一推送入口
 
@@ -1229,7 +1243,7 @@ def check_heat_stall(samples):
                     "{}已持续 {} 分钟没有拉近，请检查加热回路、炉门与传感器".format(
                         (_salute((task or {}).get("operator")) + "，") if task else "",
                         int((now - since) / 60)))
-                push_feishu(card_obj=card,
+                push_feishu_async(card_obj=card,
                             open_id=(task or {}).get("operator_id"),
                             chat_id=feishu_conf().get("default_chat_id"))
                 _heat_stall_since[addr] = now
@@ -1823,7 +1837,7 @@ def mark_preempted(conflicts, new_task, operator):
             save_tasks(d)
             cards = "、".join(c["furnace"] for c in conflicts if c.get("task_id"))
             try:
-                push_feishu(card_obj=_card(
+                push_feishu_async(card_obj=_card(
                     "⚠️ 炉子被抢占", "red",
                     [("被抢占的炉子", cards or "—"), ("接管人", operator),
                      ("原任务", "、".join(f"#{i}" for i in ids))],
@@ -1928,7 +1942,7 @@ def auto_release_occupancy():
         t = item["task"]
         try:
             salute = _salute(t.get("operator"))
-            push_feishu(card_obj=_card(
+            push_feishu_async(card_obj=_card(
                 "✅ 烧结完成，可以取样", "green",
                 [("炉号", "、".join(item["furnaces"])),
                  ("当前温度", f"{item['pv']:.1f}℃"),
@@ -2374,7 +2388,9 @@ class Handler(BaseHTTPRequestHandler):
             out["upload"] = out["results"][0].get("plan") or {}
             return out
 
+        _t0 = time.perf_counter()
         out = with_port(run, wait=10)
+        print(f"[任务] #{task.get('id')} {action} 串口耗时 {time.perf_counter()-_t0:.1f}s", flush=True)
         if isinstance(out, dict) and out.get("busy"):
             return self._send(503, out)
 
@@ -2391,7 +2407,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 names = "、".join(dctl.addr_to_furnace(a) for a in targets)
                 if action == "start":
-                    push_feishu(card_obj=_card(
+                    push_feishu_async(card_obj=_card(
                         "▶️ 烧结开始", "blue",
                         [("炉子", names), ("程序段", f"{len(task['segments'])} 段"),
                          ("总时长", f"{task.get('total_minutes')} 分钟"),
@@ -2399,7 +2415,7 @@ class Handler(BaseHTTPRequestHandler):
                         open_id=task.get("operator_id"),
                         chat_id=feishu_conf().get("default_chat_id"))
                 else:
-                    push_feishu(card_obj=_card(
+                    push_feishu_async(card_obj=_card(
                         "⏹ 烧结停止", "grey",
                         [("炉子", names), ("任务", f"#{task['id']}")]),
                         open_id=task.get("operator_id"),

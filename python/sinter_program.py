@@ -89,10 +89,16 @@ def read_param(ser, addr, param, retries=3):
     return None
 
 
-def write_param(ser, addr, param, value, verify=True, retries=5):
+def write_param(ser, addr, param, value, verify=True, retries=5, settle=None):
+    """写一个参数。
+
+    verify=True  写后回读校验（慢，0.12 秒等待 + 一次读）
+    verify=False 只写不回读；调用方会用最后的整段回读统一校验
+    """
+    delay = settle if settle is not None else (0.12 if verify else 0.08)
     for _ in range(retries):
         xfer(ser, f_write(addr, param, value))
-        time.sleep(0.12)
+        time.sleep(delay)
         if not verify:
             return True
         d = read_param(ser, addr, param)
@@ -186,6 +192,39 @@ def read_program_brief(ser, addr, max_segments=12):
     return {"addr": addr, "dpt": dpt, "pno": count, "segments": segs}
 
 
+def read_program_meta(ser, addr):
+    """只读程序头（分度/段数/上电行为/程序参数），不读段内容
+
+    下发前的「备份」只需要这 4 个数：段数用来决定 Pno 要不要改，
+    PonP / PAF 必须沿用表内原值。原来用 read_program 把 12 段全读一遍
+    （约 28 次通讯，近 1 秒），这里 4 次就够。
+    """
+    dpt = read_dpt(ser, addr)
+    pno = read_param(ser, addr, PARAM_PNO)
+    ponp = read_param(ser, addr, PARAM_PONP)
+    paf = read_param(ser, addr, PARAM_PAF)
+    return {
+        "addr": addr, "dpt": dpt,
+        "pno": pno["param"] if pno else None,
+        "ponp": ponp["param"] if ponp else None,
+        "paf": paf["param"] if paf else None,
+        "segments": [],
+    }
+
+
+def _diff_segments(check, segments):
+    """回读结果和期望段做比较，返回不一致项描述"""
+    mismatch = []
+    if check.get("pno") != len(segments):
+        mismatch.append(f"段数 读回 {check.get('pno')} != {len(segments)}")
+    for a, b in zip(check.get("segments") or [], segments):
+        if abs(a["temp"] - b["temp"]) > 0.3:
+            mismatch.append(f"第 {a['index']} 段温度 {a['temp']} != {b['temp']}")
+        if abs(a["minutes"] - b["minutes"]) > 0.3:
+            mismatch.append(f"第 {a['index']} 段时间 {a['minutes']} != {b['minutes']}")
+    return mismatch
+
+
 def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
                    progress=None, dry_run=False):
     """把程序段写入温控表
@@ -195,12 +234,12 @@ def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
     返回 {"ok": bool, "backup": 原程序, "writes": [...], "errors": [...]}
     """
     errors = []
-    backup = read_program(ser, addr)
+    backup = read_program_meta(ser, addr)
 
     # 没显式指定就沿用表里现有的值（PAF 决定时间单位，读不到绝对不能猜）
     if (ponp is None and backup.get("ponp") is None) or (paf is None and backup.get("paf") is None):
         time.sleep(0.3)
-        backup = read_program(ser, addr)      # 通讯不稳，再读一次
+        backup = read_program_meta(ser, addr)   # 通讯不稳，再读一次
 
     missing = []
     if ponp is None:
@@ -217,8 +256,11 @@ def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
             f"读不到 {'/'.join(missing)}，已中止：这些参数必须沿用表内原值，不能猜"],
             "mismatch": [], "readback": None}
 
-    if dry_run:
+    dpt = backup.get("dpt")
+    if dpt is None:
         dpt = read_dpt(ser, addr)
+
+    if dry_run:
         scale = 10 if dpt >= 128 else 1
         plan = [{"param": "0x2B", "name": "Pno", "value": len(segments)},
                 {"param": "0x2C", "name": "PonP", "value": ponp if ponp is not None else "读取失败"},
@@ -231,7 +273,6 @@ def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
         return {"ok": True, "dry_run": True, "backup": backup, "plan": plan,
                 "writes": [], "errors": [], "mismatch": [], "readback": None}
 
-    dpt = read_dpt(ser, addr)
     scale = 10 if dpt >= 128 else 1
 
     def say(msg):
@@ -261,15 +302,21 @@ def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
     else:
         say(f"段数保持 {cur_pno}（本次实际用 {need} 段，靠 -121 结束标记终止）")
 
-    # 3) 上电行为
+    # 3) 上电行为（和表里一样就不写）
     say(f"设置上电行为 = {ponp}")
-    if not write_param(ser, addr, PARAM_PONP, ponp):
-        errors.append(f"写上电行为 0x2C={ponp} 失败")
+    if backup.get("ponp") != ponp:
+        if not write_param(ser, addr, PARAM_PONP, ponp):
+            errors.append(f"写上电行为 0x2C={ponp} 失败")
+    else:
+        say("上电行为未变，跳过")
 
-    # 4) 程序参数
+    # 4) 程序参数（和表里一样就不写）
     say(f"设置程序参数 = {paf}")
-    if not write_param(ser, addr, PARAM_PAF, paf):
-        errors.append(f"写程序参数 0x2D={paf} 失败")
+    if backup.get("paf") != paf:
+        if not write_param(ser, addr, PARAM_PAF, paf):
+            errors.append(f"写程序参数 0x2D={paf} 失败")
+    else:
+        say("程序参数未变，跳过")
 
     # 5) 逐段写
     writes = []
@@ -279,26 +326,29 @@ def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
         temp_raw = int(round(seg["temp"] * scale))
         time_raw = int(round(seg["minutes"] * 10))
         say(f"第 {i} 段: {seg['temp']}℃ -> 0x{sp_addr:02X}={temp_raw}, 0x{t_addr:02X}={time_raw}")
-        ok1 = write_param(ser, addr, sp_addr, temp_raw)
-        ok2 = write_param(ser, addr, t_addr, time_raw)
+        # 不回读（每段 2 次写入，末尾统一回读校验；省掉 2N 次串口通讯）
+        ok1 = write_param(ser, addr, sp_addr, temp_raw, verify=False)
+        ok2 = write_param(ser, addr, t_addr, time_raw, verify=False)
         writes.append({"index": i, "sp_addr": f"0x{sp_addr:02X}", "sp_raw": temp_raw,
                        "t_addr": f"0x{t_addr:02X}", "t_raw": time_raw,
                        "ok": bool(ok1 and ok2)})
         if not (ok1 and ok2):
             errors.append(f"第 {i} 段写入失败")
-        time.sleep(0.1)
 
     # 6) 回读校验
     say("回读校验")
     check = read_program(ser, addr, max_segments=len(segments))
-    mismatch = []
-    if check["pno"] != len(segments):
-        mismatch.append(f"段数 读回 {check['pno']} != {len(segments)}")
-    for a, b in zip(check["segments"], segments):
-        if abs(a["temp"] - b["temp"]) > 0.3:
-            mismatch.append(f"第 {a['index']} 段温度 {a['temp']} != {b['temp']}")
-        if abs(a["minutes"] - b["minutes"]) > 0.3:
-            mismatch.append(f"第 {a['index']} 段时间 {a['minutes']} != {b['minutes']}")
+    mismatch = _diff_segments(check, segments)
+
+    # 逐段写的时候没回读（省通讯），这里读回对不上就重写一遍（这次带校验）
+    if mismatch and not errors:
+        say("回读不一致，重写一次")
+        for i, seg in enumerate(segments, 1):
+            sp_addr = SEG_BASE + (i - 1) * 2
+            write_param(ser, addr, sp_addr, int(round(seg["temp"] * scale)))
+            write_param(ser, addr, sp_addr + 1, int(round(seg["minutes"] * 10)))
+        check = read_program(ser, addr, max_segments=len(segments))
+        mismatch = _diff_segments(check, segments)
 
     return {"ok": not errors and not mismatch, "backup": backup,
             "writes": writes, "errors": errors, "mismatch": mismatch,
@@ -313,6 +363,8 @@ def control(ser, addr, action):
     if action not in mapping:
         raise ValueError("action 必须是 start / pause / stop")
     ok = write_param(ser, addr, PARAM_SRUN, mapping[action])
-    st = read_status(ser, addr)
-    return {"ok": ok, "action": action, "run": st["run"] if st else None,
-            "run_text": st["run_text"] if st else None, "status": st}
+    # 只回读 Srun 一个参数就够了（read_status 要读 6 个参数，慢）
+    rn = read_param(ser, addr, PARAM_SRUN)
+    run = rn["param"] if rn else None
+    return {"ok": ok, "action": action, "run": run,
+            "run_text": RUN_TEXT.get(run, "?"), "status": None}
