@@ -1562,7 +1562,8 @@ def _phase_text(t, pv, run):
 
 # 面板手工启动的炉子：从温控表把程序读回来，显示在实时看板上
 _panel_prog = {}          # addr -> {"ts": float, "profile": [...], "raw": {...}}
-PANEL_PROG_EVERY = 20     # 每 20 秒轮询一台没读过的炉子
+_panel_try = {}           # addr -> 上次尝试读取的时间（失败也算）
+PANEL_PROG_EVERY = 20     # 每 20 秒轮询一台
 PANEL_PROG_TTL = 60       # 同一台炉子 60 秒内不重复读
 
 
@@ -1632,8 +1633,10 @@ def _probe_panel_program(addr):
 def _program_poller():
     """后台读「面板启动」炉子的程序
 
-    只读没有被任务占用的炉子（任务占用的直接用任务里的 profile）。
-    每 20 秒读一台，避免长时间占用串口影响采样。
+    这 5 台面板炉（3/4/5/6/7号）按「最久没尝试过的优先」轮转——
+    原来按固定顺序 + 60 秒 TTL，5 台 × 20 秒 = 100 秒才轮到一轮，
+    第一台早就过期，永远轮不到后面两台（3号/4号读不到）。
+    只读没有任务占用的炉子；每轮读一台，避免长时间占串口。
     """
     while True:
         try:
@@ -1645,18 +1648,27 @@ def _program_poller():
                     busy.update(_task_addrs(t))
 
             now = time.time()
+            stale = []
             for a, smp in samples.items():
                 if not smp.get("ok") or smp.get("run") not in (0, 2):
                     continue
                 if a in busy:
                     continue
-                info = _panel_prog.get(a)
-                if info and now - info["ts"] < PANEL_PROG_TTL:
-                    continue
+                last = _panel_try.get(a, 0)
+                if now - last >= PANEL_PROG_TTL:
+                    stale.append((last, a))
+            stale.sort()
+
+            if stale:
+                _, a = stale[0]
+                _panel_try[a] = now
                 res = _probe_panel_program(a)
                 if res:
                     _panel_prog[a] = res
-                break        # 每轮只读一台
+                    n = len(res.get("profile") or [])
+                    print(f"[面板程序] {dctl.addr_to_furnace(a)} 读到 {n} 段工艺", flush=True)
+                else:
+                    print(f"[面板程序] {dctl.addr_to_furnace(a)} 读取失败，稍后重试", flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[面板程序] 轮询异常: {e}")
         time.sleep(PANEL_PROG_EVERY)
