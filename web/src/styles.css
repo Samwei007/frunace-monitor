@@ -1562,3 +1562,26 @@ button.danger:disabled {
     padding: 3px 7px;
   }
 }
+
+/* 实时看板「谁在用」里显示该炉当前工艺 */
+.occ-prog {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.occ-prog-tag {
+  font-size: 11px;
+  color: #b45309;
+  background: #fef3c7;
+  padding: 2px 8px;
+  border-radius: 10px;
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .occ-prog {
+    gap: 5px;
+  }
+}

@@ -160,6 +160,32 @@ def read_program(ser, addr, max_segments=12):
 DEFAULT_PNO = 50   # 现场习惯：Pno 保持 50，程序靠 -121 结束标记终止
 
 
+def read_program_brief(ser, addr, max_segments=12):
+    """读温控表里的程序，遇到 -121 结束标记就停
+
+    面板手工编的程序 Pno 可能是 50，但真正用到的只有几段，
+    读到 -121 就结束，不用把 50 段全读一遍（每段 2 次通讯，很慢）。
+    """
+    dpt = read_dpt(ser, addr)
+    scale = 10.0 if dpt >= 128 else 1.0
+    pno = read_param(ser, addr, PARAM_PNO)
+    count = pno["param"] if pno else 0
+    count = max(0, min(count, max_segments))
+
+    segs = []
+    for i in range(1, count + 1):
+        sp = read_param(ser, addr, SEG_BASE + (i - 1) * 2)
+        t = read_param(ser, addr, SEG_BASE + (i - 1) * 2 + 1)
+        if not sp or not t:
+            break
+        minutes = round(t["param"] / 10, 1)
+        segs.append({"index": i, "temp": round(sp["param"] / scale, 1),
+                     "minutes": minutes})
+        if abs(minutes + 121) < 0.5:
+            break
+    return {"addr": addr, "dpt": dpt, "pno": count, "segments": segs}
+
+
 def upload_program(ser, addr, segments, ponp=None, paf=None, pno=None,
                    progress=None, dry_run=False):
     """把程序段写入温控表

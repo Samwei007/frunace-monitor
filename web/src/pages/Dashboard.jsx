@@ -44,6 +44,27 @@ export default function Dashboard() {
                   {o.phase === 'cooling' && ' · 待降到 100℃ 释放'}
                   {o.peak_temp != null && ` · 峰值 ${o.peak_temp}℃`}
                 </div>
+
+                {Array.isArray(o.profile) && o.profile.length > 0 && (
+                  <div className="occ-prog">
+                    {o.profile.map((s, i) => {
+                      const same = Math.abs(Number(s.target) - Number(s.start)) < 0.05
+                      return (
+                        <span key={i} className="craft-seg">
+                          <b>{same ? `${s.target}℃` : `${s.start}→${s.target}℃`}</b>
+                          <i>
+                            {same
+                              ? `保 ${s.hold} min`
+                              : `${s.rate}℃/min${Number(s.hold) > 0 ? ` · 保 ${s.hold} min` : ''}`}
+                          </i>
+                        </span>
+                      )
+                    })}
+                    {o.program_source === 'panel' && (
+                      <span className="occ-prog-tag">面板程序</span>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>

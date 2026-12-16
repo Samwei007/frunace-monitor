@@ -1558,6 +1558,110 @@ def _phase_text(t, pv, run):
     return {"running": "运行中", "cooling": "降温中"}.get(_occ_phase(t, pv, run), "")
 
 
+# ---------------------------------------------------------------- 面板程序
+
+# 面板手工启动的炉子：从温控表把程序读回来，显示在实时看板上
+_panel_prog = {}          # addr -> {"ts": float, "profile": [...], "raw": {...}}
+PANEL_PROG_EVERY = 20     # 每 20 秒轮询一台没读过的炉子
+PANEL_PROG_TTL = 60       # 同一台炉子 60 秒内不重复读
+
+
+def _raw_to_profile(segs):
+    """把温控表里的「(温度, 时长) 段」还原成界面上的工艺段
+
+    设备存法：每段是 (SP_i, t_i)，SP_i 是本段起点，t_i 是走到下一段 SP 的时长，
+    最后一段的 t 是 -121（结束标记，它的温度就是最终目标温度）。
+
+      设备  (0,160) (800,300) (800,-121)
+      还原  0→800℃ 5℃/min，保温 300 分钟
+
+      设备  (0,275) (550,240) (550,133) (950,240) (950,-121)
+      还原  0→550℃ 2℃/min 保240；550→950℃ 3℃/min 保240
+    """
+    raw = [x for x in (segs or []) if x.get("temp") is not None
+           and x.get("minutes") is not None]
+    out = []
+    i = 0
+    while i < len(raw):
+        cur = raw[i]
+        # 结束标记（或者时间非法）
+        if abs(cur["minutes"] + 121) < 0.5 or cur["minutes"] <= 0:
+            break
+        nxt = raw[i + 1] if i + 1 < len(raw) else None
+        if nxt is not None and abs(nxt["temp"] - cur["temp"]) > 0.05:
+            # 本段是升温：起点 cur.temp，走到 nxt.temp
+            rate = (nxt["temp"] - cur["temp"]) / cur["minutes"]
+            hold = 0
+            # 下一段如果还是同一个温度，就是保温段
+            nxt2 = raw[i + 2] if i + 2 < len(raw) else None
+            if (nxt2 is not None and nxt["minutes"] > 0
+                    and abs(nxt2["temp"] - nxt["temp"]) <= 0.05):
+                hold = nxt["minutes"]
+                i += 2
+            else:
+                i += 1
+            out.append({"start": round(cur["temp"], 1),
+                        "target": round(nxt["temp"], 1),
+                        "rate": round(rate, 2), "hold": round(hold, 1)})
+        else:
+            # 温度没变 → 纯保温段
+            out.append({"start": round(cur["temp"], 1),
+                        "target": round(cur["temp"], 1),
+                        "rate": 0, "hold": round(cur["minutes"], 1)})
+            i += 1
+    return out
+
+
+def _probe_panel_program(addr):
+    """读一台炉子当前的程序（只读，不改任何东西）"""
+    def run(ser):
+        return sp.read_program_brief(ser, addr)
+    try:
+        raw = with_serial(run, wait=5, lock_timeout=10)
+    except SerialBusy:
+        return None
+    except Exception as e:  # noqa: BLE001
+        print(f"[面板程序] 读 {addr} 失败: {e}")
+        return None
+    if not raw:
+        return None
+    return {"ts": time.time(), "raw": raw,
+            "profile": _raw_to_profile(raw.get("segments"))}
+
+
+def _program_poller():
+    """后台读「面板启动」炉子的程序
+
+    只读没有被任务占用的炉子（任务占用的直接用任务里的 profile）。
+    每 20 秒读一台，避免长时间占用串口影响采样。
+    """
+    while True:
+        try:
+            samples = {x.get("addr"): x for x in (_live_cache.get("samples") or [])}
+            tasks = load_tasks().get("tasks", [])
+            busy = set()
+            for t in tasks:
+                if t.get("status") in ACTIVE_STATUS:
+                    busy.update(_task_addrs(t))
+
+            now = time.time()
+            for a, smp in samples.items():
+                if not smp.get("ok") or smp.get("run") not in (0, 2):
+                    continue
+                if a in busy:
+                    continue
+                info = _panel_prog.get(a)
+                if info and now - info["ts"] < PANEL_PROG_TTL:
+                    continue
+                res = _probe_panel_program(a)
+                if res:
+                    _panel_prog[a] = res
+                break        # 每轮只读一台
+        except Exception as e:  # noqa: BLE001
+            print(f"[面板程序] 轮询异常: {e}")
+        time.sleep(PANEL_PROG_EVERY)
+
+
 def build_occupancy():
     """每台炉子的占用情况：谁在用、处于什么阶段"""
     tasks = load_tasks().get("tasks", [])
@@ -1582,6 +1686,18 @@ def build_occupancy():
         phase = _occ_phase(holder, pv, run) if holder else None
         if not holder and run in (0, 2):
             phase = "panel"
+
+        # 工艺：任务占用的用任务里的；面板启动的用刚从温控表读回来的
+        profile = None
+        program_source = None
+        if holder:
+            profile = holder.get("profile") or None
+            program_source = "task" if profile else None
+        elif phase == "panel":
+            info = _panel_prog.get(addr)
+            if info and info.get("profile"):
+                profile = info["profile"]
+                program_source = "panel"
 
         started = holder.get("started_at") if holder else None
         elapsed = None
@@ -1613,6 +1729,8 @@ def build_occupancy():
             "started_at": started,
             "elapsed_min": elapsed,
             "peak_temp": holder.get("peak_temp") if holder else None,
+            "profile": profile,
+            "program_source": program_source,
         })
     return out
 
@@ -2646,6 +2764,7 @@ def main():
     threading.Thread(target=_sampler, daemon=True).start()
     threading.Thread(target=_door_poller, daemon=True).start()
     threading.Thread(target=_recorder, daemon=True).start()
+    threading.Thread(target=_program_poller, daemon=True).start()
 
     class DualStackServer(ThreadingHTTPServer):
         """同时监听 IPv4 和 IPv6（Windows 上需要显式关闭 V6ONLY）"""
