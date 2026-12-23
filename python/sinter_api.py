@@ -1025,7 +1025,8 @@ def history_points(addr, frm, to, step_s):
 # ---------------------------------------------------------------- 登录鉴权
 
 AUTH_FILE = os.path.join(HERE, "auth.json")
-SESSION_TTL = 8 * 3600          # 8 小时
+SESSION_TTL = 0                 # 0 = 不再超时退出（一直保持登录，直到手动退出或后端重启）
+COOKIE_MAX_AGE = 400 * 24 * 3600  # 浏览器对 Cookie 允许的最长有效期（400 天）
 PBKDF2_ITER = 200_000
 
 _sessions = {}                  # token -> {"user": str, "exp": float}
@@ -1089,6 +1090,11 @@ def _cookie_token(handler):
     return None
 
 
+def _sess_exp(now):
+    """会话过期时间；SESSION_TTL=0 表示永不过期"""
+    return now + SESSION_TTL if SESSION_TTL > 0 else None
+
+
 def _current_user(handler):
     token = _cookie_token(handler)
     if not token:
@@ -1098,10 +1104,12 @@ def _current_user(handler):
         sess = _sessions.get(token)
         if not sess:
             return None
-        if sess["exp"] < now:
+        exp = sess.get("exp")
+        if exp is not None and exp < now:
             _sessions.pop(token, None)
             return None
-        sess["exp"] = now + SESSION_TTL      # 滑动续期
+        if SESSION_TTL > 0:
+            sess["exp"] = now + SESSION_TTL      # 滑动续期
         return sess["user"]
 
 
@@ -2187,7 +2195,7 @@ class Handler(BaseHTTPRequestHandler):
             now = time.time()
             token = secrets.token_urlsafe(32)
             with _auth_lock:
-                _sessions[token] = {"user": name, "exp": now + SESSION_TTL,
+                _sessions[token] = {"user": name, "exp": _sess_exp(now),
                                     "name": name, "open_id": open_id, "source": "feishu"}
 
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
@@ -2201,7 +2209,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Location", loc)
             self.send_header("Set-Cookie",
                              f"sid={token}; Path=/; HttpOnly; SameSite=Lax; "
-                             f"Max-Age={SESSION_TTL}{secure}")
+                             f"Max-Age={COOKIE_MAX_AGE}{secure}")
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -2555,7 +2563,7 @@ class Handler(BaseHTTPRequestHandler):
             with _auth_lock:
                 _fails.pop(ip, None)
                 token = secrets.token_urlsafe(32)
-                _sessions[token] = {"user": username, "exp": now + SESSION_TTL,
+                _sessions[token] = {"user": username, "exp": _sess_exp(now),
                                 "name": username, "open_id": "", "source": "password"}
 
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
@@ -2565,7 +2573,7 @@ class Handler(BaseHTTPRequestHandler):
                 {"ok": True, "user": username, "role": rec.get("role", "admin")},
                 headers=[("Set-Cookie",
                           f"sid={token}; Path=/; HttpOnly; SameSite=Lax; "
-                          f"Max-Age={SESSION_TTL}{secure}")],
+                          f"Max-Age={COOKIE_MAX_AGE}{secure}")],
             )
 
         if p == "/api/auth/logout":
@@ -2701,7 +2709,7 @@ class Handler(BaseHTTPRequestHandler):
             now = time.time()
             token = secrets.token_urlsafe(32)
             with _auth_lock:
-                _sessions[token] = {"user": v["name"], "exp": now + SESSION_TTL,
+                _sessions[token] = {"user": v["name"], "exp": _sess_exp(now),
                                     "name": v["name"], "open_id": v["open_id"],
                                     "source": "feishu"}
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
@@ -2711,7 +2719,7 @@ class Handler(BaseHTTPRequestHandler):
                 200, {"ok": True, "name": v["name"]},
                 headers=[("Set-Cookie",
                           f"sid={token}; Path=/; HttpOnly; SameSite=Lax; "
-                          f"Max-Age={SESSION_TTL}{secure}")])
+                          f"Max-Age={COOKIE_MAX_AGE}{secure}")])
 
         # ---- 任务动作：upload / start / pause / stop
         if p.startswith("/api/tasks/") and p.count("/") == 4:
