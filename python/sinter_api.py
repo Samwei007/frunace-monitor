@@ -27,6 +27,7 @@ GET  /api/tasks/{id}              任务详情
 """
 
 import argparse
+import hashlib
 import atexit
 import json
 import re
@@ -1029,7 +1030,8 @@ SESSION_TTL = 0                 # 0 = 不再超时退出（一直保持登录，
 COOKIE_MAX_AGE = 400 * 24 * 3600  # 浏览器对 Cookie 允许的最长有效期（400 天）
 PBKDF2_ITER = 200_000
 
-_sessions = {}                  # token -> {"user": str, "exp": float}
+_sessions = {}                  # token(sha256) -> {"user","exp",...}
+SESSIONS_FILE = os.path.join(HERE, "sessions.json")   # 会话落盘：重启/开机后不用重新登录
 _fails = {}                     # ip -> {"count": int, "until": float}
 _auth_lock = threading.Lock()
 
@@ -1080,6 +1082,42 @@ def ensure_auth(default_user="admin", default_pw=None):
     print("=" * 56)
 
 
+def _sess_key(token):
+    """会话里只存 token 的 sha256，文件里不落明文"""
+    return hashlib.sha256((token or "").encode("utf-8")).hexdigest()
+
+
+def _save_sessions():
+    """把当前所有会话写盘（调用时已持 _auth_lock）"""
+    try:
+        save_json(SESSIONS_FILE, {"sessions": _sessions})
+    except Exception as e:  # noqa: BLE001
+        print(f"[鉴权] 保存会话失败: {e}")
+
+
+def _load_sessions():
+    """启动时恢复会话：重启 / 关机开机后不用重新登录"""
+    try:
+        d = load_json(SESSIONS_FILE, {}) or {}
+        items = d.get("sessions") or {}
+    except Exception as e:  # noqa: BLE001
+        print(f"[鉴权] 读取会话失败: {e}")
+        return
+    now = time.time()
+    restored = 0
+    with _auth_lock:
+        for k, v in items.items():
+            if not isinstance(v, dict) or not v.get("user"):
+                continue
+            exp = v.get("exp")
+            if exp is not None and exp < now:
+                continue
+            _sessions[k] = v
+            restored += 1
+    if restored:
+        print(f"[鉴权] 已恢复 {restored} 个登录会话", flush=True)
+
+
 def _cookie_token(handler):
     raw = handler.headers.get("Cookie") or ""
     for part in raw.split(";"):
@@ -1101,12 +1139,12 @@ def _current_user(handler):
         return None
     now = time.time()
     with _auth_lock:
-        sess = _sessions.get(token)
+        sess = _sessions.get(_sess_key(token))
         if not sess:
             return None
         exp = sess.get("exp")
         if exp is not None and exp < now:
-            _sessions.pop(token, None)
+            _sessions.pop(_sess_key(token), None)
             return None
         if SESSION_TTL > 0:
             sess["exp"] = now + SESSION_TTL      # 滑动续期
@@ -2048,7 +2086,7 @@ class Handler(BaseHTTPRequestHandler):
         if not tok:
             return {}
         with _auth_lock:
-            return dict(_sessions.get(tok) or {})
+            return dict(_sessions.get(_sess_key(tok)) or {})
 
     def _sess_name(self):
         return self._sess().get("name") or ""
@@ -2085,7 +2123,7 @@ class Handler(BaseHTTPRequestHandler):
             tok = _cookie_token(self)
             user = _current_user(self)
             with _auth_lock:
-                sess = dict(_sessions.get(tok) or {})
+                sess = dict(_sessions.get(_sess_key(tok)) or {})
             cfg = feishu_conf()
             out = {
                 "ok": True,
@@ -2195,8 +2233,9 @@ class Handler(BaseHTTPRequestHandler):
             now = time.time()
             token = secrets.token_urlsafe(32)
             with _auth_lock:
-                _sessions[token] = {"user": name, "exp": _sess_exp(now),
+                _sessions[_sess_key(token)] = {"user": name, "exp": _sess_exp(now),
                                     "name": name, "open_id": open_id, "source": "feishu"}
+                _save_sessions()
 
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
             secure = "; Secure" if proto == "https" else ""
@@ -2220,7 +2259,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self._send(401, {"error": "未登录"})
             with _auth_lock:
-                sess = _sessions.get(tok) or {}
+                sess = _sessions.get(_sess_key(tok)) or {}
             return self._send(200, {
                 "ok": True,
                 "user": user,
@@ -2563,8 +2602,9 @@ class Handler(BaseHTTPRequestHandler):
             with _auth_lock:
                 _fails.pop(ip, None)
                 token = secrets.token_urlsafe(32)
-                _sessions[token] = {"user": username, "exp": _sess_exp(now),
+                _sessions[_sess_key(token)] = {"user": username, "exp": _sess_exp(now),
                                 "name": username, "open_id": "", "source": "password"}
+                _save_sessions()
 
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
             secure = "; Secure" if proto == "https" else ""
@@ -2579,7 +2619,8 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/auth/logout":
             token = _cookie_token(self)
             with _auth_lock:
-                _sessions.pop(token, None)
+                _sessions.pop(_sess_key(token), None)
+                _save_sessions()
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
             secure = "; Secure" if proto == "https" else ""
             return self._send(200, {"ok": True},
@@ -2709,9 +2750,10 @@ class Handler(BaseHTTPRequestHandler):
             now = time.time()
             token = secrets.token_urlsafe(32)
             with _auth_lock:
-                _sessions[token] = {"user": v["name"], "exp": _sess_exp(now),
+                _sessions[_sess_key(token)] = {"user": v["name"], "exp": _sess_exp(now),
                                     "name": v["name"], "open_id": v["open_id"],
                                     "source": "feishu"}
+                _save_sessions()
             proto = (self.headers.get("X-Forwarded-Proto") or "").lower()
             secure = "; Secure" if proto == "https" else ""
             print(f"[飞书] 票据兑换成功: {v['name']}", flush=True)
@@ -2837,6 +2879,7 @@ def main():
     a = ap.parse_args()
 
     ensure_auth()
+    _load_sessions()
     threading.Thread(target=_sampler, daemon=True).start()
     threading.Thread(target=_door_poller, daemon=True).start()
     threading.Thread(target=_recorder, daemon=True).start()

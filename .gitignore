@@ -65,3 +65,4 @@ lan_portscan.ps1
 lan_scan_*.csv
 # 打包产物
 dist/
+python/sessions.json
